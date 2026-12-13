@@ -101,6 +101,9 @@ export const composition = (layers: unknown[], assets: unknown[] = []): Composit
 })
 
 const RED = [0.9, 0.2, 0.2]
+
+/** A Lottie path through `v`, with each point's incoming and outgoing handles. */
+const bezier = (v: number[][], i: number[][], o: number[][], c: boolean) => ({ c, v, i, o })
 const BLUE = [0.2, 0.3, 0.9]
 
 /** Layers that follow others: transforms passed down, opacity and in and out points not. */
@@ -259,6 +262,81 @@ export const SHAPES: Record<string, Composition> = {
       ]
     }
   ]),
+  'a path that changes shape, eased': composition([
+    {
+      ...boxLayer(1, BLUE, { p: fixed([80, 60]) }),
+      shapes: [
+        {
+          ty: 'gr',
+          it: [
+            {
+              ty: 'sh',
+              ks: moving(
+                [
+                  bezier(
+                    [
+                      [-40, 30],
+                      [0, -40],
+                      [40, 30]
+                    ],
+                    [
+                      [0, 0],
+                      [-30, 0],
+                      [0, 0]
+                    ],
+                    [
+                      [0, 0],
+                      [30, 0],
+                      [0, 0]
+                    ],
+                    true
+                  )
+                ],
+                [
+                  bezier(
+                    [
+                      [-30, 20],
+                      [0, 10],
+                      [50, 40]
+                    ],
+                    [
+                      [0, 0],
+                      [-10, -20],
+                      [0, 0]
+                    ],
+                    [
+                      [0, 0],
+                      [10, 20],
+                      [0, 0]
+                    ],
+                    true
+                  )
+                ]
+              )
+            },
+            { ty: 'fl', c: fixed(BLUE), o: fixed(100), r: 1 },
+            { ty: 'tr', ...transform() }
+          ]
+        }
+      ]
+    }
+  ]),
+  'a rectangle that grows beside a path': composition([
+    {
+      ...boxLayer(1, RED, { p: fixed([80, 60]) }),
+      shapes: [
+        {
+          ty: 'gr',
+          it: [
+            { ty: 'rc', p: fixed([-30, 0]), s: moving([10, 10], [30, 50]), r: fixed(0) },
+            { ty: 'el', p: fixed([30, 0]), s: fixed([30, 30]) },
+            { ty: 'fl', c: fixed(RED), o: fixed(100), r: 1 },
+            { ty: 'tr', ...transform() }
+          ]
+        }
+      ]
+    }
+  ]),
   'a trim after the group it shortens': composition([
     {
       ...boxLayer(1, BLUE, { p: fixed([80, 60]) }),
@@ -408,6 +486,31 @@ export const SHAPES: Record<string, Composition> = {
                 { ty: 'rc', p: fixed([0, 0]), s: fixed([30, 16]), r: fixed(0) },
                 { ty: 'tr', ...transform({ r: moving([0], [90]) }) }
               ]
+            },
+            { ty: 'fl', c: fixed(BLUE), o: fixed(100), r: 1 },
+            { ty: 'tr', ...transform() }
+          ]
+        }
+      ]
+    }
+  ]),
+  'a star that turns about its centre': composition([
+    {
+      ...boxLayer(1, BLUE, { p: fixed([80, 60]) }),
+      shapes: [
+        {
+          ty: 'gr',
+          it: [
+            {
+              ty: 'sr',
+              sy: 1,
+              pt: fixed(5),
+              p: fixed([0, 0]),
+              r: moving([0], [144]),
+              or: fixed(40),
+              ir: fixed(18),
+              os: fixed(0),
+              is: fixed(0)
             },
             { ty: 'fl', c: fixed(BLUE), o: fixed(100), r: 1 },
             { ty: 'tr', ...transform() }
