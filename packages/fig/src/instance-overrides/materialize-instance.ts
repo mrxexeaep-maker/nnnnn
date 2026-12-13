@@ -6,6 +6,8 @@ import { scaleGeometryPaths } from '@open-pencil/scene-graph/copy'
 import {
   assignmentOverrideField,
   bindingOverrideField,
+  FIGURE_OVERRIDE,
+  SPACING_OVERRIDE,
   setInstanceOverride,
   variableModeOverrideField
 } from '@open-pencil/scene-graph/instances/overrides'
@@ -150,6 +152,20 @@ function assertMaterializableType(
   }
 }
 
+// A text property edit can drop the glyph metadata that distinguished a named face
+// such as Book from the weight and slant guessed from its name.
+function inheritTextFace(
+  current: InstanceOccurrence,
+  converted: ReturnType<typeof nodeChangeToProps>,
+  source: SceneNode
+): void {
+  if (current.hasOwnFace || current.properties.derivedTextData || !source.fontStyle) return
+  if (converted.fontStyle !== source.fontStyle || converted.fontFamily !== source.fontFamily) return
+  if (!current.bindingClaims.some((claim) => claim.field === 'textData')) return
+  converted.fontWeight = source.fontWeight
+  converted.italic = source.italic
+}
+
 export function materializeInstance(
   graph: SceneGraph,
   parentId: string,
@@ -184,9 +200,11 @@ export function materializeInstance(
     }
     prepared.set(current, converted)
     const sourceChildId = sourceChildren.get(current)
-    if (sourceChildId && graph.getNode(sourceChildId)?.type !== converted.nodeType) {
+    const source = sourceChildId ? graph.getNode(sourceChildId) : undefined
+    if (sourceChildId && source?.type !== converted.nodeType) {
       throw new Error(`Invalid source child for ${current.sourceId}`)
     }
+    if (source?.type === 'TEXT') inheritTextFace(current, converted, source)
     if (current.mainComponentId !== null) {
       const id = components.get(current.mainComponentId)
       if (!id || graph.getNode(id)?.type !== 'COMPONENT') {
@@ -408,6 +426,12 @@ function recordPropertyClaims(
       const targetOccurrence = resolveOccurrencePath(ownerOccurrence, claim.path)
       const target = nodes.get(targetOccurrence)
       if (!target) throw new Error('Unmaterialized property claim target')
+      if (target.type === 'TEXT') {
+        if ('fontVariantNumericFigure' in claim.properties)
+          setInstanceOverride(owner.instanceOverrides, owner.id, target.id, FIGURE_OVERRIDE)
+        if ('fontVariantNumericSpacing' in claim.properties)
+          setInstanceOverride(owner.instanceOverrides, owner.id, target.id, SPACING_OVERRIDE)
+      }
       for (const raw of Object.keys(OVERRIDE_FIELDS) as RawOverrideField[]) {
         if (!(raw in claim.properties)) continue
         const field = OVERRIDE_FIELDS[raw]
