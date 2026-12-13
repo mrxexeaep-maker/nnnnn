@@ -11,6 +11,7 @@ import {
   type VariableType,
   type VariableValue
 } from '@open-pencil/scene-graph'
+import { formulaTokenName, formulaTokens } from '@open-pencil/scene-graph/variables'
 
 import {
   decodeVariableToken,
@@ -87,6 +88,12 @@ export type PlannedValue =
   | { kind: 'literal'; value: Exclude<DecodedValue, { kind: 'alias' }>['value'] }
   | { kind: 'alias'; target: AliasTarget }
 
+/** A formula to write once its variables exist: its source, and what each `{path}` names. */
+export interface PlannedFormula {
+  source: string
+  targets: AliasTarget[]
+}
+
 export interface PlannedVariable {
   name: string
   type: VariableType
@@ -95,6 +102,8 @@ export interface PlannedVariable {
   /** Values by planned mode; undefined leaves that mode as it is. */
   values: Array<PlannedValue | undefined>
   expressions: Array<string | undefined>
+  /** Formulas by planned mode, each with the variable every reference in it names, in order. */
+  formulas: Array<PlannedFormula | undefined>
   unit?: TokenUnit
   scopes?: VariableScope[]
   codeSyntax?: Partial<Record<CodeSyntaxPlatform, string>>
@@ -111,6 +120,8 @@ export interface PlannedMode {
 
 export interface PlannedCollection {
   name: string
+  /** The name the bundle's resolver gives the collection, distinct where two share a name. */
+  resolverName?: string
   target: Exclude<CollectionTarget, { kind: 'skip' }>
   modes: PlannedMode[]
   modeAttribute: string | undefined
@@ -187,11 +198,19 @@ interface Planner {
   indexes?: PlannerIndexes
 }
 
+/** A planned collection's index and its variables' indexes by name. */
+interface PlannedIndex {
+  index: number
+  variables: Map<string, number>
+}
+
 interface PlannerIndexes {
   /** The document's variables by name. */
   variables: Map<string, Variable[]>
   /** The first planned collection with each name: its index and its variables' indexes by name. */
-  planned: Map<string, { index: number; variables: Map<string, number> }>
+  planned: Map<string, PlannedIndex>
+  /** Each planned collection by the name the bundle's resolver gives it. */
+  byResolverName: Map<string, PlannedIndex>
   /** Tokens by path in each collection's default mode, then composites, first one winning. */
   literals: Map<string, ReadToken>
 }
@@ -201,11 +220,13 @@ function indexesOf(planner: Planner): PlannerIndexes {
   const variables = new Map<string, Variable[]>()
   for (const variable of planner.graph.getLiveVariables())
     variables.set(variable.name, [...(variables.get(variable.name) ?? []), variable])
-  const planned = new Map<string, { index: number; variables: Map<string, number> }>()
+  const planned = new Map<string, PlannedIndex>()
+  const byResolverName = new Map<string, PlannedIndex>()
   planner.collections.forEach((collection, index) => {
-    if (planned.has(collection.name)) return
     const variables = new Map(collection.variables.map((variable, at) => [variable.name, at]))
-    planned.set(collection.name, { index, variables })
+    if (collection.resolverName && !byResolverName.has(collection.resolverName))
+      byResolverName.set(collection.resolverName, { index, variables })
+    if (!planned.has(collection.name)) planned.set(collection.name, { index, variables })
   })
   const literals = new Map<string, ReadToken>()
   for (const collection of planner.bundle.collections) {
@@ -219,7 +240,7 @@ function indexesOf(planner: Planner): PlannerIndexes {
     const key = token.path.join('.')
     if (!literals.has(key)) literals.set(key, token)
   }
-  planner.indexes = { variables, planned, literals }
+  planner.indexes = { variables, planned, byResolverName, literals }
   return planner.indexes
 }
 
@@ -250,7 +271,10 @@ function aliasTarget(
   })
   const indexes = indexesOf(planner)
   if (value.collection && value.name) {
-    const collection = indexes.planned.get(value.collection)
+    // The resolver's name tells apart two collections that share a name.
+    const collection =
+      (value.resolverName ? indexes.byResolverName.get(value.resolverName) : undefined) ??
+      indexes.planned.get(value.collection)
     const variable = collection?.variables.get(value.name)
     if (collection && variable !== undefined) return planned(collection.index, variable)
     const existing = indexes.variables
@@ -301,6 +325,7 @@ function plannedVariable(
     existingId: existing?.id ?? null,
     values: [],
     expressions: decoded.map((entry) => entry?.expression),
+    formulas: [],
     ...tokenFields(fields, existing),
     description: fields?.description
   }
@@ -405,7 +430,36 @@ function planValues(planner: Planner, index: number, rows: ReturnType<typeof pla
       }
       return { kind: 'alias', target }
     })
+    variable.formulas = decoded.map((entry) =>
+      entry?.formula
+        ? plannedFormula(planner, index, entry.formula, entry.formulaTargets)
+        : undefined
+    )
   }
+}
+
+/**
+ * A formula whose every `{path}` names a token, as the export writes it, or undefined, which
+ * leaves the mode the value the token holds.
+ */
+function plannedFormula(
+  planner: Planner,
+  index: number,
+  source: string,
+  named: DecodedVariable['formulaTargets']
+): PlannedFormula | undefined {
+  const references = formulaTokens(source).filter((token) => token.kind === 'reference')
+  // Names that do not match the references one for one say nothing reliable about them.
+  const remote = named?.length === references.length ? named : undefined
+  const targets: AliasTarget[] = []
+  for (const [at, token] of references.entries()) {
+    const path = formulaTokenName(token)
+    const target =
+      path && aliasTarget(planner, index, { kind: 'alias', path: path.split('.'), ...remote?.[at] })
+    if (!target) return undefined
+    targets.push(target)
+  }
+  return { source, targets }
 }
 
 /**
@@ -437,6 +491,7 @@ export function planTokenImport(
     const target = choice.target
     planner.collections.push({
       name: collection.name,
+      resolverName: collection.resolverName,
       target,
       modes: modeIndexes.map((modeIndex): PlannedMode => {
         const mode = collection.modes[modeIndex]

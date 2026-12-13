@@ -1,3 +1,4 @@
+import { uniq } from 'es-toolkit/array'
 import { omitBy } from 'es-toolkit/object'
 import { isEmptyObject } from 'es-toolkit/predicate'
 
@@ -30,6 +31,7 @@ import { findInstanceAncestor, instanceMainComponent } from './main-component'
 import {
   clearInstanceOverrides,
   cloneInstanceOverrideState,
+  bindingOverrideField,
   getInstanceOverride,
   hasInstanceOverride as hasNodeInstanceOverride,
   overriddenBindingField,
@@ -42,6 +44,7 @@ import {
   isProtectedSyncField,
   syncBindingFields
 } from './protection'
+import { keepOwnShareSizes } from './shares'
 import { walkInstanceSources } from './source-walk'
 import { followComponentLayers } from './swap'
 import {
@@ -342,6 +345,7 @@ function ownSyncedProps(
       copyProp(updates, source, key)
     }
   }
+  keepOwnShareSizes(graph, updates, instance)
   return { updates, kept }
 }
 
@@ -507,9 +511,25 @@ export function getInstances(graph: SceneGraph, componentId: string): SceneNode[
  * layer's line fields say override those fields, not the paints (`changesMoreThanStrokeLines`).
  */
 export function instanceOverrideFields(node: SceneNode, changes: Partial<SceneNode>): string[] {
-  const fields = Object.keys(changes)
-  if (!changes.strokes || changesMoreThanStrokeLines(node, changes)) return fields
-  return fields.filter((field) => field !== 'strokes')
+  const keys = Object.keys(changes)
+  const fields =
+    !changes.strokes || changesMoreThanStrokeLines(node, changes)
+      ? keys
+      : keys.filter((field) => field !== 'strokes')
+  return [...fields, ...bindingOverrideFields(node, changes)]
+}
+
+/**
+ * The override field of each binding `changes` sets or removes on the layer, which an edit claims
+ * beside `boundVariables`, as `unbindVariable` does, so the layer's other bindings keep following
+ * the component.
+ */
+export function bindingOverrideFields(node: SceneNode, changes: Partial<SceneNode>): string[] {
+  const bindings = changes.boundVariables
+  if (!bindings) return []
+  return uniq([...Object.keys(node.boundVariables), ...Object.keys(bindings)])
+    .filter((field) => node.boundVariables[field] !== bindings[field])
+    .map(bindingOverrideField)
 }
 
 export function recordInstanceOverride(
@@ -520,8 +540,10 @@ export function recordInstanceOverride(
   const instance = findInstanceAncestor(graph, nodeId)
   if (!instance) return
 
-  const relevant = [...fields].filter((field) =>
-    (INSTANCE_OVERRIDE_FIELDS as readonly string[]).includes(field)
+  const relevant = [...fields].filter(
+    (field) =>
+      (INSTANCE_OVERRIDE_FIELDS as readonly string[]).includes(field) ||
+      overriddenBindingField(field) !== null
   )
 
   const added = relevant.filter(
