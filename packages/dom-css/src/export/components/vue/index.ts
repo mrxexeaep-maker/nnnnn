@@ -12,6 +12,7 @@ import type { ShaderComponent } from '@open-pencil/scene-graph/shaders'
 
 import { progressWidth } from '../fields'
 import { isAccordionHeader, needsOwnHeader } from '../groups'
+import { holdsLottie, vueLottie, type LottiePlayer } from '../lottie'
 import {
   drawsInput,
   FIELD_KINDS,
@@ -33,6 +34,7 @@ import {
   type ShaderLayer
 } from '../shaders'
 import { contentPlacement, inOverlayParts, itemText, overlayModels, selectValue } from './overlays'
+import { hasDefaults, propsDeclaration } from './props'
 import { REKA } from './reka'
 import {
   classAttributes,
@@ -203,6 +205,8 @@ interface TemplateUses {
   /** A ref per nested control drawn on, which its `v-model` binds. */
   models: { name: string }[]
   taken: Set<string>
+  /** The player of the component's Lottie canvases. */
+  lottie: LottiePlayer<vue.VueAttribute>
 }
 
 /** The Iconify component, named apart from any component the design calls `Icon`. */
@@ -259,7 +263,8 @@ function elementAttributes(
     ...contentPlacement(node, uses.component),
     ...(node.value === undefined ? [] : [vue.attribute('value', node.value)]),
     ...(node.disabled ? [vue.bound('disabled', es.parseExpression('true'))] : []),
-    ...node.bindings.flatMap((binding) => bindingAttributes(binding, uses, native))
+    ...node.bindings.flatMap((binding) => bindingAttributes(binding, uses, native)),
+    ...uses.lottie.ref(node)
   ]
 }
 
@@ -366,55 +371,6 @@ function templateNode(node: ComponentNode, uses: TemplateUses): vue.VueNode {
   return vue.element('slot', [...shown, vue.attribute('name', swap)], [designElement(layer, uses)])
 }
 
-function propsType(component: ComponentModel): es.SyntaxNode {
-  const members: [string, es.SyntaxNode, boolean][] = component.props.map((prop) => [
-    prop.name,
-    es.stringUnionType(prop.options),
-    true
-  ])
-  if (component.invalid) members.unshift(['invalid', es.parseType('boolean'), true])
-  if (component.disabled) members.unshift(['disabled', es.parseType('boolean'), true])
-  // A group's item always stands for a value, which has no default.
-  if (component.valueProp) members.unshift(['value', es.parseType('string'), false])
-  for (const text of component.texts) members.push([text.name, es.parseType('string'), true])
-  for (const prop of component.booleans) members.push([prop.name, es.parseType('boolean'), true])
-  return es.objectType(members)
-}
-
-/** `defineProps`, with `withDefaults` when any prop has a default to give. */
-/** Whether any prop has a default to give: a flag, a variant, a text, or a boolean. */
-const hasDefaults = (component: ComponentModel) =>
-  component.disabled ||
-  component.invalid ||
-  component.props.length > 0 ||
-  component.texts.length > 0 ||
-  component.booleans.length > 0
-
-/** The props' declaration, kept as `name` when the script reads them. */
-function propsDeclaration(component: ComponentModel, name: string | null): es.SyntaxNode[] {
-  const $Props = propsType(component)
-  if (!hasDefaults(component)) return es.fill(REQUIRED_PROPS, { $Props }).body
-  const $defaults = propsDefaults(component)
-  return name
-    ? es.fill(NAMED_PROPS, { $name: identifier(name), $Props, $defaults }).body
-    : es.fill(PROPS, { $Props, $defaults }).body
-}
-
-function propsDefaults(component: ComponentModel): es.SyntaxNode {
-  return es.object([
-    ...(component.disabled ? [['disabled', es.parseExpression('false')] as const] : []),
-    ...(component.invalid ? [['invalid', es.parseExpression('false')] as const] : []),
-    ...component.props.map((prop) => [prop.name, es.string(prop.default)] as const),
-    ...component.texts.map((text) => [text.name, es.string(text.default)] as const),
-    ...component.booleans.map(
-      (prop) => [prop.name, es.parseExpression(String(prop.default))] as const
-    )
-  ])
-}
-
-const PROPS = es.parseModule('withDefaults(defineProps<$Props>(), $defaults)')
-const REQUIRED_PROPS = es.parseModule('defineProps<$Props>()')
-const NAMED_PROPS = es.parseModule('const $name = withDefaults(defineProps<$Props>(), $defaults)')
 const MODEL = es.parseModule('const $model = defineModel<boolean>($name, { default: false })')
 const CHOICE_MODEL = es.parseModule(
   'const $model = defineModel<$Type>($name, { default: $default })'
@@ -452,7 +408,11 @@ const MODEL_REF = es.parseModule('const $name = ref(true)')
 /** What the script imports: Vue's helpers, Iconify, Reka, and other generated components. */
 function scriptImports(uses: TemplateUses): es.SyntaxNode[] {
   const computes = !!uses.sliderValues || !!uses.variants?.props
-  const helpers = compact([computes && 'computed', uses.models.length > 0 && 'ref'])
+  const helpers = compact([
+    computes && 'computed',
+    holdsLottie(uses.component.tree) && 'onBeforeUnmount',
+    uses.models.length > 0 && 'ref'
+  ])
   return [
     ...(helpers.length > 0 ? [namedImport(helpers, 'vue')] : []),
     ...(uses.motions.length > 0 ? MOTION_IMPORT : []),
@@ -518,11 +478,13 @@ function script(component: ComponentModel, uses: TemplateUses): es.SyntaxNode {
     (item) => es.fill(MODEL_REF, { $name: identifier(item.name) }).body
   )
   const options = ownAttrs(component) ? NO_ATTRS_FALLTHROUGH.body : []
+  const { lottie } = uses
   return {
     type: 'Program',
     sourceType: 'module',
     body: [
       ...scriptImports(uses),
+      ...lottie.imports,
       ...(variants ? variantsDeclaration(variants) : []),
       ...options,
       ...props,
@@ -530,7 +492,8 @@ function script(component: ComponentModel, uses: TemplateUses): es.SyntaxNode {
       ...modelDeclaration(component, uses),
       ...overlayModels(component),
       ...refs,
-      ...uses.motions
+      ...uses.motions,
+      ...lottie.declarations
     ]
   }
 }
@@ -553,6 +516,7 @@ export const vueComponent: ComponentGenerator = async (component, options = {}) 
   ])
   const variants = await componentVariants(component, options, taken)
   const uses: TemplateUses = {
+    lottie: vueLottie(component.tree, taken),
     component,
     classAttribute: classAttributes(component, options, variants),
     variants,
